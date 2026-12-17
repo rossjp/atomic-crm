@@ -35,6 +35,36 @@ export type DealsChartMonth = {
   lost: number;
 };
 
+type DealsChartSeries = Exclude<keyof DealsChartMonth, "date">;
+
+// eslint-disable-next-line react-refresh/only-export-components
+export const DEALS_CHART_COLORS: Record<DealsChartSeries, string> = {
+  won: "#61cdbb",
+  pending: "#97e3d5",
+  lost: "#e25c3b",
+};
+
+// Stacking order: won sits on the zero line, pending on top of it, lost below zero
+const STACK_ORDER: DealsChartSeries[] = ["won", "pending", "lost"];
+// Legend order: the series as they appear on the chart, from top to bottom
+const LEGEND_ORDER: DealsChartSeries[] = ["pending", "won", "lost"];
+
+export type DealsChartLegendItem = {
+  id: DealsChartSeries;
+  label: string;
+  color: string;
+};
+
+// eslint-disable-next-line react-refresh/only-export-components
+export const getDealsChartLegendItems = (
+  labels: Record<DealsChartSeries, string>,
+): DealsChartLegendItem[] =>
+  LEGEND_ORDER.map((id) => ({
+    id,
+    label: labels[id],
+    color: DEALS_CHART_COLORS[id],
+  }));
+
 // The chart window: the current month, plus these many months before and after it
 const MONTHS_BEFORE_CURRENT = 2;
 const MONTHS_AFTER_CURRENT = 3;
@@ -95,6 +125,18 @@ const DATE_ONLY_FORMAT = "yyyy-MM-dd";
 
 const DEALS_PER_QUERY = 100;
 
+// Space between the chart title and the plot area, now that there is no top axis
+const CHART_TOP_MARGIN = 15;
+// Room below the month labels for the legend row
+const CHART_BOTTOM_MARGIN = 60;
+const LEGEND_OFFSET_Y = 55;
+const LEGEND_ITEM_WIDTH = 90;
+const LEGEND_ITEM_HEIGHT = 20;
+const LEGEND_SYMBOL_SIZE = 12;
+const ZERO_LINE_COLOR = "#f47560";
+const ZERO_LINE_WIDTH = 1;
+const MUTED_TEXT_COLOR = "var(--color-muted-foreground)";
+
 const DEFAULT_LOCALE = "en-US";
 
 export const DealsChart = memo(() => {
@@ -105,6 +147,7 @@ export const DealsChart = memo(() => {
     : [DEFAULT_LOCALE];
   const wonLabel = findDealLabel(dealStages, "won") ?? "Won";
   const lostLabel = findDealLabel(dealStages, "lost") ?? "Lost";
+  const pendingLabel = translate("crm.dashboard.deals_chart_pending");
 
   const chartWindow = useMemo(() => getChartWindow(new Date()), []);
   // Two queries instead of an "@or" filter, which the FakeRest adapter turns into a full-text search
@@ -139,6 +182,12 @@ export const DealsChart = memo(() => {
     [dealsClosingInWindow, dealsCreatedInWindow],
   );
 
+  const legendItems = getDealsChartLegendItems({
+    won: wonLabel,
+    pending: pendingLabel,
+    lost: lostLabel,
+  });
+
   if (isPending) return null; // FIXME return skeleton instead
   const range = months.reduce(
     (acc, month) => {
@@ -162,9 +211,14 @@ export const DealsChart = memo(() => {
         <ResponsiveBar
           data={months}
           indexBy="date"
-          keys={["won", "pending", "lost"]}
-          colors={["#61cdbb", "#97e3d5", "#e25c3b"]}
-          margin={{ top: 30, right: 50, bottom: 30, left: 0 }}
+          keys={STACK_ORDER}
+          colors={STACK_ORDER.map((series) => DEALS_CHART_COLORS[series])}
+          margin={{
+            top: CHART_TOP_MARGIN,
+            right: 50,
+            bottom: CHART_BOTTOM_MARGIN,
+            left: 0,
+          }}
           padding={0.3}
           valueScale={{
             type: "linear",
@@ -172,7 +226,7 @@ export const DealsChart = memo(() => {
             max: range.max * 1.2,
           }}
           indexScale={{ type: "band", round: true }}
-          enableGridX={true}
+          enableGridX={false}
           enableGridY={false}
           enableLabel={false}
           tooltip={({ value, indexValue }) => (
@@ -184,22 +238,7 @@ export const DealsChart = memo(() => {
               })}
             </div>
           )}
-          axisTop={{
-            tickSize: 0,
-            tickPadding: 12,
-            style: {
-              ticks: {
-                text: {
-                  fill: "var(--color-muted-foreground)",
-                },
-              },
-              legend: {
-                text: {
-                  fill: "var(--color-muted-foreground)",
-                },
-              },
-            },
-          }}
+          axisTop={null}
           axisBottom={{
             legendPosition: "middle",
             legendOffset: 50,
@@ -235,31 +274,29 @@ export const DealsChart = memo(() => {
               },
             },
           }}
-          markers={
-            [
-              {
-                axis: "y",
-                value: 0,
-                lineStyle: { strokeOpacity: 0 },
-                textStyle: { fill: "#2ebca6" },
-                legend: wonLabel,
-                legendPosition: "top-left",
-                legendOrientation: "vertical",
+          markers={[
+            {
+              axis: "y",
+              value: 0,
+              lineStyle: {
+                stroke: ZERO_LINE_COLOR,
+                strokeWidth: ZERO_LINE_WIDTH,
               },
-              {
-                axis: "y",
-                value: 0,
-                lineStyle: {
-                  stroke: "#f47560",
-                  strokeWidth: 1,
-                },
-                textStyle: { fill: "#e25c3b" },
-                legend: lostLabel,
-                legendPosition: "bottom-left",
-                legendOrientation: "vertical",
-              },
-            ] as any
-          }
+            },
+          ]}
+          legends={[
+            {
+              dataFrom: "keys",
+              data: legendItems,
+              anchor: "bottom",
+              direction: "row",
+              translateY: LEGEND_OFFSET_Y,
+              itemWidth: LEGEND_ITEM_WIDTH,
+              itemHeight: LEGEND_ITEM_HEIGHT,
+              symbolSize: LEGEND_SYMBOL_SIZE,
+              itemTextColor: MUTED_TEXT_COLOR,
+            },
+          ]}
         />
       </div>
     </div>
