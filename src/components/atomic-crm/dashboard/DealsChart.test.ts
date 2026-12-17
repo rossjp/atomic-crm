@@ -1,5 +1,10 @@
 import type { Deal } from "../types";
-import { getChartWindow, getDealsChartData } from "./DealsChart";
+import {
+  DEALS_CHART_COLORS,
+  getChartWindow,
+  getDealsChartData,
+  getDealsChartLegendItems,
+} from "./DealsChart";
 
 const NOW = new Date(2026, 11, 17, 10);
 const WINDOW_LABELS = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
@@ -97,5 +102,25 @@ describe("getDealsChartData", () => {
     const months = getDealsChartData(deals, NOW);
 
     expect(months.every((month) => month.won === 0)).toBe(true);
+  });
+});
+
+describe("getDealsChartLegendItems", () => {
+  const labels = { won: "Won", pending: "Pending", lost: "Lost" };
+
+  it("lists the series in the top-to-bottom order the bars are drawn", () => {
+    const items = getDealsChartLegendItems(labels);
+
+    expect(items.map((item) => item.label)).toEqual(["Pending", "Won", "Lost"]);
+  });
+
+  it("gives each legend item the same color as its bar segment", () => {
+    const items = getDealsChartLegendItems(labels);
+
+    items.forEach((item) =>
+      expect(item.color).toBe(
+        DEALS_CHART_COLORS[item.id as keyof typeof DEALS_CHART_COLORS],
+      ),
+    );
   });
 });
