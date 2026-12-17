@@ -2,6 +2,10 @@ import { format } from "date-fns";
 
 import type { DealStage, LabeledValue } from "../types";
 
+// Values of the built-in closed deal stages (see defaultDealStages)
+export const WON_STAGE = "won";
+export const LOST_STAGE = "lost";
+
 export const findDealLabel = (dealStages: DealStage[], dealValue: string) => {
   const dealStage = dealStages.find((stage) => stage.value === dealValue);
   return dealStage?.label;
