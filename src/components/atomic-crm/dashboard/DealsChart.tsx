@@ -1,5 +1,15 @@
 import { ResponsiveBar } from "@nivo/bar";
-import { format, startOfMonth } from "date-fns";
+import {
+  addMonths,
+  eachMonthOfInterval,
+  endOfMonth,
+  format,
+  isSameMonth,
+  parseISO,
+  startOfMonth,
+  subMonths,
+} from "date-fns";
+import uniqBy from "lodash/uniqBy";
 import { TrendingUp } from "lucide-react";
 import { useGetList, useTranslate } from "ra-core";
 import { memo, useMemo } from "react";
@@ -25,46 +35,65 @@ export type DealsChartMonth = {
   lost: number;
 };
 
-/**
- * Groups deals by creation month and sums their amounts: won deals in full,
- * lost deals as a negative amount, and other deals weighted by their stage.
- */
+// The chart window: the current month, plus these many months before and after it
+const MONTHS_BEFORE_CURRENT = 2;
+const MONTHS_AFTER_CURRENT = 3;
+
+export type ChartWindow = { start: Date; end: Date };
+
 // eslint-disable-next-line react-refresh/only-export-components
-export const getDealsChartData = (deals: Deal[]): DealsChartMonth[] => {
-  const dealsByMonth = deals.reduce(
-    (acc, deal) => {
-      const month = startOfMonth(deal.created_at ?? new Date()).toISOString();
-      if (!acc[month]) {
-        acc[month] = [];
-      }
-      acc[month].push(deal);
-      return acc;
-    },
-    {} as Record<string, Deal[]>,
+export const getChartWindow = (now: Date): ChartWindow => ({
+  start: startOfMonth(subMonths(now, MONTHS_BEFORE_CURRENT)),
+  end: endOfMonth(addMonths(now, MONTHS_AFTER_CURRENT)),
+});
+
+const getDealMonth = (deal: Deal, now: Date): Date =>
+  startOfMonth(
+    deal.expected_closing_date
+      ? parseISO(deal.expected_closing_date)
+      : (deal.created_at ?? now),
   );
 
-  return Object.keys(dealsByMonth).map((month) => ({
-    date: format(month, "MMM"),
-    won: dealsByMonth[month]
-      .filter((deal) => deal.stage === "won")
-      .reduce((acc, deal) => acc + deal.amount, 0),
-    pending: dealsByMonth[month]
-      .filter((deal) => !["won", "lost"].includes(deal.stage))
-      .reduce(
-        (acc, deal) =>
-          acc +
-          deal.amount * (multiplier[deal.stage] ?? DEFAULT_PENDING_MULTIPLIER),
-        0,
-      ),
-    lost: dealsByMonth[month]
-      .filter((deal) => deal.stage === "lost")
-      .reduce((acc, deal) => acc - deal.amount, 0),
-  }));
-};
+/**
+ * Groups deals by expected closing month (or creation month when there is no
+ * expected closing date) over a fixed window around the current month, and
+ * sums their amounts: won deals in full, lost deals as a negative amount, and
+ * other deals weighted by their stage. Months without deals are zeroed, and
+ * deals outside the window are ignored.
+ */
+// eslint-disable-next-line react-refresh/only-export-components
+export const getDealsChartData = (
+  deals: Deal[],
+  now: Date = new Date(),
+): DealsChartMonth[] =>
+  eachMonthOfInterval(getChartWindow(now)).map((month) => {
+    const monthDeals = deals.filter((deal) =>
+      isSameMonth(getDealMonth(deal, now), month),
+    );
+    return {
+      date: format(month, "MMM"),
+      won: monthDeals
+        .filter((deal) => deal.stage === "won")
+        .reduce((acc, deal) => acc + deal.amount, 0),
+      pending: monthDeals
+        .filter((deal) => !["won", "lost"].includes(deal.stage))
+        .reduce(
+          (acc, deal) =>
+            acc +
+            deal.amount *
+              (multiplier[deal.stage] ?? DEFAULT_PENDING_MULTIPLIER),
+          0,
+        ),
+      lost: monthDeals
+        .filter((deal) => deal.stage === "lost")
+        .reduce((acc, deal) => acc - deal.amount, 0),
+    };
+  });
 
-const threeMonthsAgo = new Date(
-  new Date().setMonth(new Date().getMonth() - 6),
-).toISOString();
+// Format of a date-only column such as expected_closing_date
+const DATE_ONLY_FORMAT = "yyyy-MM-dd";
+
+const DEALS_PER_QUERY = 100;
 
 const DEFAULT_LOCALE = "en-US";
 
@@ -77,17 +106,38 @@ export const DealsChart = memo(() => {
   const wonLabel = findDealLabel(dealStages, "won") ?? "Won";
   const lostLabel = findDealLabel(dealStages, "lost") ?? "Lost";
 
-  const { data, isPending } = useGetList<Deal>("deals", {
-    pagination: { perPage: 100, page: 1 },
-    sort: {
-      field: "created_at",
-      order: "ASC",
-    },
-    filter: {
-      "created_at@gte": threeMonthsAgo,
-    },
-  });
-  const months = useMemo(() => getDealsChartData(data ?? []), [data]);
+  const chartWindow = useMemo(() => getChartWindow(new Date()), []);
+  // Two queries instead of an "@or" filter, which the FakeRest adapter turns into a full-text search
+  const { data: dealsClosingInWindow, isPending: isClosingPending } =
+    useGetList<Deal>("deals", {
+      pagination: { perPage: DEALS_PER_QUERY, page: 1 },
+      sort: { field: "expected_closing_date", order: "ASC" },
+      filter: {
+        "expected_closing_date@gte": format(
+          chartWindow.start,
+          DATE_ONLY_FORMAT,
+        ),
+        "expected_closing_date@lte": format(chartWindow.end, DATE_ONLY_FORMAT),
+      },
+    });
+  // Deals without an expected closing date are charted by creation date
+  const { data: dealsCreatedInWindow, isPending: isCreatedPending } =
+    useGetList<Deal>("deals", {
+      pagination: { perPage: DEALS_PER_QUERY, page: 1 },
+      sort: { field: "created_at", order: "ASC" },
+      filter: { "created_at@gte": chartWindow.start.toISOString() },
+    });
+  const isPending = isClosingPending || isCreatedPending;
+  const months = useMemo(
+    () =>
+      getDealsChartData(
+        uniqBy(
+          [...(dealsClosingInWindow ?? []), ...(dealsCreatedInWindow ?? [])],
+          "id",
+        ),
+      ),
+    [dealsClosingInWindow, dealsCreatedInWindow],
+  );
 
   if (isPending) return null; // FIXME return skeleton instead
   const range = months.reduce(
