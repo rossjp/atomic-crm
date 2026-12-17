@@ -14,11 +14,12 @@ import { TrendingUp } from "lucide-react";
 import { useGetList, useTranslate } from "ra-core";
 import { memo, useMemo } from "react";
 
-import { findDealLabel } from "../deals/dealUtils";
+import { findDealLabel, LOST_STAGE, WON_STAGE } from "../deals/dealUtils";
 import { useConfigurationContext } from "../root/ConfigurationContext";
 import type { Deal } from "../types";
 
-const multiplier: Record<string, number> = {
+// Share of an open deal's amount counted as pending revenue, by stage value
+const PENDING_STAGE_WEIGHTS: Record<string, number> = {
   opportunity: 0.2,
   "proposal-sent": 0.5,
   "in-negociation": 0.8,
@@ -27,6 +28,11 @@ const multiplier: Record<string, number> = {
 
 // Weight of a deal in a stage missing from the table above, e.g. a stage added in the settings
 const DEFAULT_PENDING_MULTIPLIER = 0.5;
+
+const CLOSED_STAGES = [WON_STAGE, LOST_STAGE];
+
+// Month label under each bar, e.g. "Jan"
+const MONTH_LABEL_FORMAT = "MMM";
 
 export type DealsChartMonth = {
   date: string;
@@ -101,21 +107,21 @@ export const getDealsChartData = (
       isSameMonth(getDealMonth(deal, now), month),
     );
     return {
-      date: format(month, "MMM"),
+      date: format(month, MONTH_LABEL_FORMAT),
       won: monthDeals
-        .filter((deal) => deal.stage === "won")
+        .filter((deal) => deal.stage === WON_STAGE)
         .reduce((acc, deal) => acc + deal.amount, 0),
       pending: monthDeals
-        .filter((deal) => !["won", "lost"].includes(deal.stage))
+        .filter((deal) => !CLOSED_STAGES.includes(deal.stage))
         .reduce(
           (acc, deal) =>
             acc +
             deal.amount *
-              (multiplier[deal.stage] ?? DEFAULT_PENDING_MULTIPLIER),
+              (PENDING_STAGE_WEIGHTS[deal.stage] ?? DEFAULT_PENDING_MULTIPLIER),
           0,
         ),
       lost: monthDeals
-        .filter((deal) => deal.stage === "lost")
+        .filter((deal) => deal.stage === LOST_STAGE)
         .reduce((acc, deal) => acc - deal.amount, 0),
     };
   });
@@ -123,7 +129,18 @@ export const getDealsChartData = (
 // Format of a date-only column such as expected_closing_date
 const DATE_ONLY_FORMAT = "yyyy-MM-dd";
 
+const DEALS_RESOURCE = "deals";
+const EXPECTED_CLOSING_DATE_FIELD = "expected_closing_date";
+const CREATED_AT_FIELD = "created_at";
 const DEALS_PER_QUERY = 100;
+const FIRST_PAGE = 1;
+
+// Fallback labels when the closed stages were removed from the settings
+const DEFAULT_WON_LABEL = "Won";
+const DEFAULT_LOST_LABEL = "Lost";
+
+// Bars are indexed by their month label
+const INDEX_KEY: keyof DealsChartMonth = "date";
 
 // Space between the chart title and the plot area, now that there is no top axis
 const CHART_TOP_MARGIN = 15;
@@ -133,6 +150,20 @@ const LEGEND_OFFSET_Y = 55;
 const LEGEND_ITEM_WIDTH = 90;
 const LEGEND_ITEM_HEIGHT = 20;
 const LEGEND_SYMBOL_SIZE = 12;
+// Room on the right for the value axis labels
+const CHART_RIGHT_MARGIN = 50;
+const CHART_LEFT_MARGIN = 0;
+// Share of each month's slot left empty between bars
+const BAR_PADDING = 0.3;
+// Extra room above the tallest bar and below the deepest loss, as a factor of the data range
+const VALUE_SCALE_HEADROOM = 1.2;
+const AXIS_TICK_SIZE = 0;
+const AXIS_TICK_PADDING = 12;
+const VALUE_AXIS_TICK_COUNT = 8;
+// Value axis labels are shown in thousands, e.g. "250k"
+const VALUE_AXIS_UNIT = 1000;
+const VALUE_AXIS_UNIT_SUFFIX = "k";
+const ZERO_LINE_VALUE = 0;
 const ZERO_LINE_COLOR = "#f47560";
 const ZERO_LINE_WIDTH = 1;
 const MUTED_TEXT_COLOR = "var(--color-muted-foreground)";
@@ -145,30 +176,35 @@ export const DealsChart = memo(() => {
   const acceptedLanguages = navigator
     ? navigator.languages || [navigator.language]
     : [DEFAULT_LOCALE];
-  const wonLabel = findDealLabel(dealStages, "won") ?? "Won";
-  const lostLabel = findDealLabel(dealStages, "lost") ?? "Lost";
+  const wonLabel = findDealLabel(dealStages, WON_STAGE) ?? DEFAULT_WON_LABEL;
+  const lostLabel = findDealLabel(dealStages, LOST_STAGE) ?? DEFAULT_LOST_LABEL;
   const pendingLabel = translate("crm.dashboard.deals_chart_pending");
 
   const chartWindow = useMemo(() => getChartWindow(new Date()), []);
   // Two queries instead of an "@or" filter, which the FakeRest adapter turns into a full-text search
   const { data: dealsClosingInWindow, isPending: isClosingPending } =
-    useGetList<Deal>("deals", {
-      pagination: { perPage: DEALS_PER_QUERY, page: 1 },
-      sort: { field: "expected_closing_date", order: "ASC" },
+    useGetList<Deal>(DEALS_RESOURCE, {
+      pagination: { perPage: DEALS_PER_QUERY, page: FIRST_PAGE },
+      sort: { field: EXPECTED_CLOSING_DATE_FIELD, order: "ASC" },
       filter: {
-        "expected_closing_date@gte": format(
+        [`${EXPECTED_CLOSING_DATE_FIELD}@gte`]: format(
           chartWindow.start,
           DATE_ONLY_FORMAT,
         ),
-        "expected_closing_date@lte": format(chartWindow.end, DATE_ONLY_FORMAT),
+        [`${EXPECTED_CLOSING_DATE_FIELD}@lte`]: format(
+          chartWindow.end,
+          DATE_ONLY_FORMAT,
+        ),
       },
     });
   // Deals without an expected closing date are charted by creation date
   const { data: dealsCreatedInWindow, isPending: isCreatedPending } =
-    useGetList<Deal>("deals", {
-      pagination: { perPage: DEALS_PER_QUERY, page: 1 },
-      sort: { field: "created_at", order: "ASC" },
-      filter: { "created_at@gte": chartWindow.start.toISOString() },
+    useGetList<Deal>(DEALS_RESOURCE, {
+      pagination: { perPage: DEALS_PER_QUERY, page: FIRST_PAGE },
+      sort: { field: CREATED_AT_FIELD, order: "ASC" },
+      filter: {
+        [`${CREATED_AT_FIELD}@gte`]: chartWindow.start.toISOString(),
+      },
     });
   const isPending = isClosingPending || isCreatedPending;
   const months = useMemo(
@@ -176,7 +212,7 @@ export const DealsChart = memo(() => {
       getDealsChartData(
         uniqBy(
           [...(dealsClosingInWindow ?? []), ...(dealsCreatedInWindow ?? [])],
-          "id",
+          (deal) => deal.id,
         ),
       ),
     [dealsClosingInWindow, dealsCreatedInWindow],
@@ -210,20 +246,20 @@ export const DealsChart = memo(() => {
       <div className="h-[400px]">
         <ResponsiveBar
           data={months}
-          indexBy="date"
+          indexBy={INDEX_KEY}
           keys={STACK_ORDER}
           colors={STACK_ORDER.map((series) => DEALS_CHART_COLORS[series])}
           margin={{
             top: CHART_TOP_MARGIN,
-            right: 50,
+            right: CHART_RIGHT_MARGIN,
             bottom: CHART_BOTTOM_MARGIN,
-            left: 0,
+            left: CHART_LEFT_MARGIN,
           }}
-          padding={0.3}
+          padding={BAR_PADDING}
           valueScale={{
             type: "linear",
-            min: range.min * 1.2,
-            max: range.max * 1.2,
+            min: range.min * VALUE_SCALE_HEADROOM,
+            max: range.max * VALUE_SCALE_HEADROOM,
           }}
           indexScale={{ type: "band", round: true }}
           enableGridX={false}
@@ -231,45 +267,45 @@ export const DealsChart = memo(() => {
           enableLabel={false}
           tooltip={({ value, indexValue }) => (
             <div className="p-2 bg-secondary rounded shadow inline-flex items-center gap-1 text-secondary-foreground">
-              <strong>{indexValue}: </strong>&nbsp;{value > 0 ? "+" : ""}
+              <strong>{indexValue}: </strong>&nbsp;
               {value.toLocaleString(acceptedLanguages.at(0) ?? DEFAULT_LOCALE, {
                 style: "currency",
                 currency,
+                signDisplay: "exceptZero",
               })}
             </div>
           )}
           axisTop={null}
           axisBottom={{
-            legendPosition: "middle",
-            legendOffset: 50,
-            tickSize: 0,
-            tickPadding: 12,
+            tickSize: AXIS_TICK_SIZE,
+            tickPadding: AXIS_TICK_PADDING,
             style: {
               ticks: {
                 text: {
-                  fill: "var(--color-muted-foreground)",
+                  fill: MUTED_TEXT_COLOR,
                 },
               },
               legend: {
                 text: {
-                  fill: "var(--color-muted-foreground)",
+                  fill: MUTED_TEXT_COLOR,
                 },
               },
             },
           }}
           axisLeft={null}
           axisRight={{
-            format: (v: any) => `${Math.abs(v / 1000)}k`,
-            tickValues: 8,
+            format: (value: number) =>
+              `${Math.abs(value / VALUE_AXIS_UNIT)}${VALUE_AXIS_UNIT_SUFFIX}`,
+            tickValues: VALUE_AXIS_TICK_COUNT,
             style: {
               ticks: {
                 text: {
-                  fill: "var(--color-muted-foreground)",
+                  fill: MUTED_TEXT_COLOR,
                 },
               },
               legend: {
                 text: {
-                  fill: "var(--color-muted-foreground)",
+                  fill: MUTED_TEXT_COLOR,
                 },
               },
             },
@@ -277,7 +313,7 @@ export const DealsChart = memo(() => {
           markers={[
             {
               axis: "y",
-              value: 0,
+              value: ZERO_LINE_VALUE,
               lineStyle: {
                 stroke: ZERO_LINE_COLOR,
                 strokeWidth: ZERO_LINE_WIDTH,
