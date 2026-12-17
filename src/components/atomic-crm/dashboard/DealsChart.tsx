@@ -11,12 +11,14 @@ import {
 } from "date-fns";
 import uniqBy from "lodash/uniqBy";
 import { TrendingUp } from "lucide-react";
+import { keepPreviousData } from "@tanstack/react-query";
 import { useGetList, useTranslate } from "ra-core";
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
 
 import { findDealLabel, LOST_STAGE, WON_STAGE } from "../deals/dealUtils";
 import { useConfigurationContext } from "../root/ConfigurationContext";
 import type { Deal } from "../types";
+import { DealsChartNavigation } from "./DealsChartNavigation";
 
 // Share of an open deal's amount counted as pending revenue, by stage value
 const PENDING_STAGE_WEIGHTS: Record<string, number> = {
@@ -77,22 +79,34 @@ const MONTHS_AFTER_CURRENT = 3;
 
 export type ChartWindow = { start: Date; end: Date };
 
+// Header label of the window, e.g. "Oct 2026 – Mar 2027"
+const WINDOW_LABEL_FORMAT = "MMM yyyy";
+const WINDOW_LABEL_SEPARATOR = " – ";
+// Months moved by one click on the previous / next buttons
+const NAVIGATION_STEP_MONTHS = 1;
+
+// eslint-disable-next-line react-refresh/only-export-components
+export const formatChartWindow = ({ start, end }: ChartWindow): string =>
+  [start, end]
+    .map((date) => format(date, WINDOW_LABEL_FORMAT))
+    .join(WINDOW_LABEL_SEPARATOR);
+
 // eslint-disable-next-line react-refresh/only-export-components
 export const getChartWindow = (now: Date): ChartWindow => ({
   start: startOfMonth(subMonths(now, MONTHS_BEFORE_CURRENT)),
   end: endOfMonth(addMonths(now, MONTHS_AFTER_CURRENT)),
 });
 
-const getDealMonth = (deal: Deal, now: Date): Date =>
+const getDealMonth = (deal: Deal): Date =>
   startOfMonth(
     deal.expected_closing_date
       ? parseISO(deal.expected_closing_date)
-      : (deal.created_at ?? now),
+      : (deal.created_at ?? new Date()),
   );
 
 /**
  * Groups deals by expected closing month (or creation month when there is no
- * expected closing date) over a fixed window around the current month, and
+ * expected closing date) over a fixed window around the selected month, and
  * sums their amounts: won deals in full, lost deals as a negative amount, and
  * other deals weighted by their stage. Months without deals are zeroed, and
  * deals outside the window are ignored.
@@ -100,11 +114,11 @@ const getDealMonth = (deal: Deal, now: Date): Date =>
 // eslint-disable-next-line react-refresh/only-export-components
 export const getDealsChartData = (
   deals: Deal[],
-  now: Date = new Date(),
+  selectedMonth: Date = new Date(),
 ): DealsChartMonth[] =>
-  eachMonthOfInterval(getChartWindow(now)).map((month) => {
+  eachMonthOfInterval(getChartWindow(selectedMonth)).map((month) => {
     const monthDeals = deals.filter((deal) =>
-      isSameMonth(getDealMonth(deal, now), month),
+      isSameMonth(getDealMonth(deal), month),
     );
     return {
       date: format(month, MONTH_LABEL_FORMAT),
@@ -180,32 +194,49 @@ export const DealsChart = memo(() => {
   const lostLabel = findDealLabel(dealStages, LOST_STAGE) ?? DEFAULT_LOST_LABEL;
   const pendingLabel = translate("crm.dashboard.deals_chart_pending");
 
-  const chartWindow = useMemo(() => getChartWindow(new Date()), []);
+  const [selectedMonth, setSelectedMonth] = useState(() =>
+    startOfMonth(new Date()),
+  );
+  const isCurrentMonth = isSameMonth(selectedMonth, new Date());
+  const chartWindow = useMemo(
+    () => getChartWindow(selectedMonth),
+    [selectedMonth],
+  );
   // Two queries instead of an "@or" filter, which the FakeRest adapter turns into a full-text search
   const { data: dealsClosingInWindow, isPending: isClosingPending } =
-    useGetList<Deal>(DEALS_RESOURCE, {
-      pagination: { perPage: DEALS_PER_QUERY, page: FIRST_PAGE },
-      sort: { field: EXPECTED_CLOSING_DATE_FIELD, order: "ASC" },
-      filter: {
-        [`${EXPECTED_CLOSING_DATE_FIELD}@gte`]: format(
-          chartWindow.start,
-          DATE_ONLY_FORMAT,
-        ),
-        [`${EXPECTED_CLOSING_DATE_FIELD}@lte`]: format(
-          chartWindow.end,
-          DATE_ONLY_FORMAT,
-        ),
+    useGetList<Deal>(
+      DEALS_RESOURCE,
+      {
+        pagination: { perPage: DEALS_PER_QUERY, page: FIRST_PAGE },
+        sort: { field: EXPECTED_CLOSING_DATE_FIELD, order: "ASC" },
+        filter: {
+          [`${EXPECTED_CLOSING_DATE_FIELD}@gte`]: format(
+            chartWindow.start,
+            DATE_ONLY_FORMAT,
+          ),
+          [`${EXPECTED_CLOSING_DATE_FIELD}@lte`]: format(
+            chartWindow.end,
+            DATE_ONLY_FORMAT,
+          ),
+        },
       },
-    });
+      // Keep the current bars on screen while the next window loads
+      { placeholderData: keepPreviousData },
+    );
   // Deals without an expected closing date are charted by creation date
   const { data: dealsCreatedInWindow, isPending: isCreatedPending } =
-    useGetList<Deal>(DEALS_RESOURCE, {
-      pagination: { perPage: DEALS_PER_QUERY, page: FIRST_PAGE },
-      sort: { field: CREATED_AT_FIELD, order: "ASC" },
-      filter: {
-        [`${CREATED_AT_FIELD}@gte`]: chartWindow.start.toISOString(),
+    useGetList<Deal>(
+      DEALS_RESOURCE,
+      {
+        pagination: { perPage: DEALS_PER_QUERY, page: FIRST_PAGE },
+        sort: { field: CREATED_AT_FIELD, order: "ASC" },
+        filter: {
+          [`${CREATED_AT_FIELD}@gte`]: chartWindow.start.toISOString(),
+        },
       },
-    });
+      // Keep the current bars on screen while the next window loads
+      { placeholderData: keepPreviousData },
+    );
   const isPending = isClosingPending || isCreatedPending;
   const months = useMemo(
     () =>
@@ -214,8 +245,9 @@ export const DealsChart = memo(() => {
           [...(dealsClosingInWindow ?? []), ...(dealsCreatedInWindow ?? [])],
           (deal) => deal.id,
         ),
+        selectedMonth,
       ),
-    [dealsClosingInWindow, dealsCreatedInWindow],
+    [dealsClosingInWindow, dealsCreatedInWindow, selectedMonth],
   );
 
   const legendItems = getDealsChartLegendItems({
@@ -235,13 +267,30 @@ export const DealsChart = memo(() => {
   );
   return (
     <div className="flex flex-col">
-      <div className="flex items-center mb-4">
+      <div className="flex flex-wrap items-center gap-y-2 mb-4">
         <div className="mr-3 flex">
           <TrendingUp className="text-muted-foreground w-6 h-6" />
         </div>
         <h2 className="text-xl font-semibold text-muted-foreground">
           {translate("crm.dashboard.deals_chart")}
         </h2>
+        <div className="ml-auto">
+          <DealsChartNavigation
+            rangeLabel={formatChartWindow(chartWindow)}
+            isCurrentMonth={isCurrentMonth}
+            onPrevious={() =>
+              setSelectedMonth((month) =>
+                subMonths(month, NAVIGATION_STEP_MONTHS),
+              )
+            }
+            onNext={() =>
+              setSelectedMonth((month) =>
+                addMonths(month, NAVIGATION_STEP_MONTHS),
+              )
+            }
+            onToday={() => setSelectedMonth(startOfMonth(new Date()))}
+          />
+        </div>
       </div>
       <div className="h-[400px]">
         <ResponsiveBar

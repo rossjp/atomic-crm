@@ -431,6 +431,9 @@ export const englishCrmMessages = {
     dashboard: {
       deals_chart: "Upcoming Deal Revenue",
       deals_chart_pending: "Pending",
+      deals_chart_previous_month: "Previous month",
+      deals_chart_next_month: "Next month",
+      deals_chart_today: "Today",
       deals_pipeline: "Deals Pipeline",
       latest_activity: "Latest Activity",
       latest_activity_error: "Error loading latest activity",
