@@ -1,6 +1,7 @@
 import type { Deal } from "../types";
 import {
   DEALS_CHART_COLORS,
+  formatChartWindow,
   getChartWindow,
   getDealsChartData,
   getDealsChartLegendItems,
@@ -122,5 +123,11 @@ describe("getDealsChartLegendItems", () => {
         DEALS_CHART_COLORS[item.id as keyof typeof DEALS_CHART_COLORS],
       ),
     );
+  });
+});
+
+describe("formatChartWindow", () => {
+  it("shows the first and last month of the window with their years", () => {
+    expect(formatChartWindow(getChartWindow(NOW))).toBe("Oct 2026 – Mar 2027");
   });
 });

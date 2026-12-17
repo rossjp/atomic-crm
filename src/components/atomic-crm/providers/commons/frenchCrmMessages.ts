@@ -436,6 +436,9 @@ export const frenchCrmMessages = {
     dashboard: {
       deals_chart: "Revenus des affaires à venir",
       deals_chart_pending: "En attente",
+      deals_chart_previous_month: "Mois précédent",
+      deals_chart_next_month: "Mois suivant",
+      deals_chart_today: "Aujourd'hui",
       deals_pipeline: "Pipeline des affaires",
       latest_activity: "Dernière activité",
       latest_activity_error:
